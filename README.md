@@ -11,11 +11,30 @@
 > - Each `patched-vX.Y.Z` branch is the upstream tag `vX.Y.Z` plus:
 >   dependency bumps in `go.mod` / `go.sum`, those cherry-picks (each names its
 >   upstream commit), the image build (`.docker/Dockerfile-rebuild`), this
->   fork's CI (`.github/workflows/rebuild.yml`, replacing upstream's workflows)
->   and `renovate.json`.
+>   fork's CI (`.github/workflows/rebuild.yml`, replacing upstream's workflows),
+>   the release build (`.goreleaser.yml`, replacing upstream's, and
+>   `.github/workflows/release-binaries.yml`) and `renovate.json`.
 > - Images: `ghcr.io/meysam81/hydra:vX.Y.Z`, the distroless build for
 >   `linux/amd64` and `linux/arm64`. The tag moves with every rebuild, so pin it
 >   by digest.
+> - Release binaries: the tag `vX.Y.Z-patched.N` (cut from a `patched-vX.Y.Z`
+>   commit whose `rebuild` run passed) publishes
+>   `hydra_<version>_linux_{amd64,arm64}.tar.gz`, static, with the same build
+>   tags (`json1`), CGO setting, ldflags variables and Go version as the image, plus
+>   `-trimpath`. Each release also carries `checksums.txt`, a SPDX SBOM per
+>   archive and `checksums.txt.sigstore.json`, the keyless cosign bundle for
+>   the checksums. Verify, with the files in one directory:
+>
+>   ```sh
+>   cosign verify-blob --bundle checksums.txt.sigstore.json \
+>     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+>     --certificate-identity-regexp '^https://github\.com/meysam81/hydra/\.github/workflows/release-binaries\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+-patched\.[0-9]+$' \
+>     checksums.txt
+>   sha256sum --ignore-missing -c checksums.txt
+>   gh attestation verify <file> --repo meysam81/hydra \
+>     --signer-workflow meysam81/hydra/.github/workflows/release-binaries.yml
+>   ```
+>
 > - The feature patch, CIMD
 >   ([draft-ietf-oauth-client-id-metadata-document](https://datatracker.ietf.org/doc/draft-ietf-oauth-client-id-metadata-document/)):
 >   an `https://` `client_id` is resolved by fetching the JSON document it

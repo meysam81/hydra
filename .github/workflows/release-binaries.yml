@@ -1,0 +1,146 @@
+# Signed linux binaries of the patched fork, cut from a `v<upstream>-patched.<n>`
+# tag. The container image is not built here: rebuild.yml owns it. A GitHub
+# release `<tag>` gets the archives, one SBOM per archive, checksums.txt and its
+# keyless cosign bundle; a build-provenance attestation covers every file in
+# checksums.txt.
+#
+# The identity in a keyless certificate binds this workflow file's path and the
+# tag ref:
+#
+#   https://github.com/meysam81/hydra/.github/workflows/release-binaries.yml@refs/tags/<tag>
+#
+# and consumers pin it with
+#
+#   --certificate-identity-regexp '^https://github\.com/meysam81/hydra/\.github/workflows/release-binaries\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+-patched\.[0-9]+$'
+#
+# A tag runs the workflow file of the tagged commit, so the gate below is only
+# as strong as that file: the path is bound, the content is not. The real
+# boundary is a tag ruleset on `refs/tags/v*-patched.*` that restricts
+# creation, update and deletion (admin bypass only), plus force-push and
+# deletion protection on the `patched-*` branches.
+#
+# Never add `workflow_dispatch` or any other trigger, and never give a second
+# job `id-token: write`: only the release-binaries job holds it. The gate job
+# refuses a tag whose commit is not on the matching patched branch or whose
+# rebuild.yml run has not passed.
+name: release-binaries
+
+on:
+  push:
+    tags: ["v*-patched.*"]
+
+permissions: {}
+
+concurrency:
+  group: release-binaries-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Checkout (full history, the gate reads the branch)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the tag shape, its branch and the rebuild run
+        env:
+          TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          re='^v[0-9]+\.[0-9]+\.[0-9]+-patched\.[1-9][0-9]*$'
+          if ! [[ $TAG =~ $re ]]; then
+            echo "::error::tag $TAG is not v<upstream>-patched.<n>"
+            exit 1
+          fi
+          branch="patched-${TAG%-patched.*}"
+          git fetch origin "$branch"
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" "origin/$branch"; then
+            echo "::error::$GITHUB_SHA is not on $branch"
+            exit 1
+          fi
+          passed=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow rebuild.yml --commit "$GITHUB_SHA" --event push --status success --json databaseId --jq length)
+          if ! [[ $passed =~ ^[0-9]+$ ]] || [ "$passed" -lt 1 ]; then
+            echo "::error::rebuild.yml has not passed on this commit (got '$passed'); wait for it, then re-run this workflow"
+            exit 1
+          fi
+
+  release-binaries:
+    needs: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout the tag (full history, goreleaser reads tags)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Assert the checkout is the tagged commit
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      # The image's Go, read the way rebuild.yml's test job reads it.
+      - name: Go version of the image build
+        id: go
+        run: |
+          v=$(sed -n 's/^FROM .*golang:\([0-9.]*\)@.*/\1/p' .docker/Dockerfile-rebuild)
+          if [ -z "$v" ]; then
+            echo "::error::no golang version in .docker/Dockerfile-rebuild"
+            exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ steps.go.outputs.version }}
+          # Never a cache in a job that publishes signed artifacts.
+          cache: false
+      - name: Install cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.1.3
+      # goreleaser's SBOM step runs `syft`.
+      - name: Install syft
+        uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
+        with:
+          syft-version: v1.57.2
+      - name: Build, checksum, sign and attach the archives
+        uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
+        with:
+          # Exact: this job signs what it builds.
+          version: "v2.20.1"
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+          # The Go above, never a download of another one.
+          GOTOOLCHAIN: local
+      # The identity written out, not derived: a mismatch fails here.
+      - name: Verify the signed checksums
+        working-directory: .goreleaser-dist
+        run: |
+          cosign verify-blob --bundle checksums.txt.sigstore.json \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            --certificate-identity-regexp '^https://github\.com/meysam81/hydra/\.github/workflows/release-binaries\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+-patched\.[0-9]+$' \
+            checksums.txt
+          sha256sum --ignore-missing -c checksums.txt
+      # Provenance for every file the checksums name (archives and SBOMs):
+      # `gh attestation verify <file> --repo meysam81/hydra`.
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-checksums: .goreleaser-dist/checksums.txt
+      # goreleaser leaves the release a draft: it goes public only after the
+      # signature verified and the attestation exists.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
