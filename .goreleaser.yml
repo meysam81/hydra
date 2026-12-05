@@ -1,15 +1,103 @@
+# yaml-language-server: $schema=https://goreleaser.com/static/schema.json
+# vim: set ts=2 sw=2 tw=0 fo=cnqoj
+#
+# Release archives for the patched Hydra fork. The container image is NOT built
+# here: it has one recipe, .docker/Dockerfile-rebuild, built by rebuild.yml; no
+# `dockers:` section may be added.
+#
+# .github/workflows/release-binaries.yml runs goreleaser against a
+# `v<upstream>-patched.<n>` tag.
 version: 2
-
-includes:
-  - from_url:
-      url: https://raw.githubusercontent.com/ory/xgoreleaser/master/build.tmpl.yml
-
-variables:
-  brew_name: hydra
-  brew_description: "The Ory OAuth2 and OpenID Connect Platform (Ory Hydra)"
-  buildinfo_hash: "github.com/ory/hydra/v2/driver/config.Commit"
-  buildinfo_tag: "github.com/ory/hydra/v2/driver/config.Version"
-  buildinfo_date: "github.com/ory/hydra/v2/driver/config.Date"
-  dockerfile_alpine: ".docker/Dockerfile-alpine"
-  dockerfile_static: ".docker/Dockerfile-distroless-static"
 project_name: hydra
+
+# Not goreleaser's default `dist/`, which .gitignore already uses for other
+# output; `--clean` empties this directory.
+dist: .goreleaser-dist
+
+report_sizes: true
+
+before:
+  hooks:
+    - go mod download
+    - go mod verify
+
+builds:
+  - id: hydra
+    main: .
+    binary: hydra
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+      - -mod=readonly
+      - -buildvcs=false
+    # Same build tag as .docker/Dockerfile-rebuild.
+    tags:
+      - json1
+    ldflags:
+      - -s -w
+      - -X github.com/ory/hydra/v2/driver/config.Version={{ .Tag }}
+      - -X github.com/ory/hydra/v2/driver/config.Commit={{ .FullCommit }}
+      - -X github.com/ory/hydra/v2/driver/config.Date={{ .CommitDate }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: hydra
+    formats:
+      - tar.gz
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - src: LICENSE
+        info:
+          mtime: "{{ .CommitDate }}"
+    builds_info:
+      mtime: "{{ .CommitDate }}"
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+# One SPDX document per archive, from syft (installed by the workflow).
+sboms:
+  - id: archives
+    artifacts: archive
+    documents:
+      - "${artifact}.sbom.spdx.json"
+    args: ["$artifact", "--output", "spdx-json=$document"]
+
+# Keyless: cosign signs checksums.txt with the workflow's own OIDC identity and
+# writes one bundle (certificate, signature, transparency-log proof). There is
+# no signing key to store. Verify with:
+#
+#   cosign verify-blob --bundle checksums.txt.sigstore.json \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+#     --certificate-identity-regexp '^https://github\.com/meysam81/hydra/\.github/workflows/release-binaries\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+-patched\.[0-9]+$' \
+#     checksums.txt
+#   sha256sum --ignore-missing -c checksums.txt
+signs:
+  - id: checksums
+    cmd: cosign
+    artifacts: checksum
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - --yes
+      - --bundle=${signature}
+      - ${artifact}
+    output: true
+
+release:
+  prerelease: false
+  replace_existing_artifacts: true
+  header: |
+    Patched Ory Hydra binaries (linux amd64 and arm64), built from this fork's
+    patched branch. Verify the signed checksums with the cosign and sha256sum
+    commands in the [README](https://github.com/meysam81/hydra#readme).
+
+changelog:
+  disable: true
