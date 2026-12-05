@@ -51,11 +51,18 @@ archives:
     formats:
       - tar.gz
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    # Reproducible tar headers: root-owned entries (never the build host's
+    # uid/gid) and a fixed mtime. The mtime fields are templates and must render
+    # RFC3339, which .CommitDate does.
     files:
       - src: LICENSE
         info:
+          owner: root
+          group: root
           mtime: "{{ .CommitDate }}"
     builds_info:
+      owner: root
+      group: root
       mtime: "{{ .CommitDate }}"
 
 checksum:
@@ -93,6 +100,9 @@ signs:
 
 release:
   prerelease: false
+  # Published by the last workflow step, after verify and attest.
+  draft: true
+  use_existing_draft: true
   replace_existing_artifacts: true
   header: |
     Patched Ory Hydra binaries (linux amd64 and arm64), built from this fork's

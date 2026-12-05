@@ -20,7 +20,7 @@
 > - Release binaries: the tag `vX.Y.Z-patched.N` (cut from a `patched-vX.Y.Z`
 >   commit whose `rebuild` run passed) publishes
 >   `hydra_<version>_linux_{amd64,arm64}.tar.gz`, static, with the same build
->   tags (`json1`), CGO setting, ldflags and Go version as the image, plus
+>   tags (`json1`), CGO setting, ldflags variables and Go version as the image, plus
 >   `-trimpath`. Each release also carries `checksums.txt`, a SPDX SBOM per
 >   archive and `checksums.txt.sigstore.json`, the keyless cosign bundle for
 >   the checksums. Verify, with the files in one directory:
@@ -31,7 +31,8 @@
 >     --certificate-identity-regexp '^https://github\.com/meysam81/hydra/\.github/workflows/release-binaries\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+-patched\.[0-9]+$' \
 >     checksums.txt
 >   sha256sum --ignore-missing -c checksums.txt
->   gh attestation verify <file> --repo meysam81/hydra
+>   gh attestation verify <file> --repo meysam81/hydra \
+>     --signer-workflow meysam81/hydra/.github/workflows/release-binaries.yml
 >   ```
 >
 > - The feature patch, CIMD
