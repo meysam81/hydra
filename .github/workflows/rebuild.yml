@@ -104,7 +104,7 @@ jobs:
           .github/smoke-test.sh hydra:smoke "$VERSION"
       - name: Build, push and sign
         if: github.event_name != 'pull_request'
-        uses: meysam81/build-docker@e1a24e3e00108b76f3d174ed4b723881f97c1b91 # v1.7.0
+        uses: meysam81/build-docker@6d4a370d0cf22b35eb467698607b351532b2b163 # v1.7.4
         with:
           checkout: "false"
           dockerfile: .docker/Dockerfile-rebuild
